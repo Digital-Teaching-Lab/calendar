@@ -1,0 +1,644 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>교사용 스마트 일정 관리자</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Pretendard:wght@400;600;700&display=swap');
+        
+        body {
+            font-family: 'Pretendard', sans-serif;
+            background-color: #f8fafc;
+            user-select: none;
+        }
+
+        .calendar-grid {
+            display: grid;
+            grid-template-columns: repeat(7, 1fr);
+            gap: 1px;
+            background-color: #e2e8f0;
+        }
+
+        .calendar-day {
+            min-height: 120px;
+            background-color: white;
+            padding: 8px;
+            transition: background-color 0.2s;
+        }
+
+        .calendar-day.drag-over {
+            background-color: #f0f9ff;
+            outline: 2px dashed #3b82f6;
+            outline-offset: -2px;
+        }
+
+        .calendar-day.today {
+            background-color: #eff6ff;
+        }
+
+        .event-item {
+            font-size: 0.75rem;
+            padding: 4px 8px;
+            border-radius: 6px;
+            margin-bottom: 4px;
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            cursor: grab;
+            box-shadow: 0 1px 2px rgba(0,0,0,0.05);
+            transition: all 0.2s;
+        }
+        
+        .event-item:active { cursor: grabbing; }
+        .event-item.dragging { opacity: 0.5; transform: scale(0.95); }
+
+        /* 우선순위 및 상태 스타일 */
+        .priority-high { border-left: 4px solid #ef4444 !important; font-weight: 700; }
+        .priority-medium { border-left: 4px solid #3b82f6 !important; }
+        .priority-low { border-left: 4px solid #94a3b8 !important; }
+
+        .event-class { background-color: #dcfce7; color: #166534; }
+        .event-work { background-color: #fee2e2; color: #991b1b; }
+        .event-holiday { background-color: #fef9c3; color: #854d0e; }
+        
+        .event-completed { 
+            opacity: 0.5; 
+            text-decoration: line-through; 
+            background-color: #f1f5f9 !important; 
+            color: #94a3b8 !important;
+            border-left-color: #cbd5e1 !important;
+        }
+
+        .custom-checkbox {
+            width: 14px;
+            height: 14px;
+            border: 1.5px solid currentColor;
+            border-radius: 3px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            cursor: pointer;
+            flex-shrink: 0;
+        }
+        .custom-checkbox.checked::after {
+            content: '✓';
+            font-size: 10px;
+            font-weight: bold;
+        }
+
+        .modal {
+            display: none;
+            position: fixed;
+            top: 0; left: 0; width: 100%; height: 100%;
+            background: rgba(0,0,0,0.5);
+            z-index: 50;
+            justify-content: center;
+            align-items: center;
+            backdrop-filter: blur(2px);
+        }
+        .modal.active { display: flex; }
+
+        /* 가로 주간 뷰 스타일 */
+        .week-horizontal-grid {
+            display: grid;
+            grid-template-columns: 100px repeat(7, 1fr);
+            min-width: 800px;
+        }
+        .week-header-cell {
+            padding: 12px;
+            background: #f8fafc;
+            border: 1px solid #e2e8f0;
+            text-align: center;
+            font-weight: bold;
+        }
+        .week-day-cell {
+            min-height: 450px;
+            background: white;
+            border: 1px solid #f1f5f9;
+            padding: 8px;
+        }
+    </style>
+</head>
+<body class="text-slate-800">
+
+<div class="flex h-screen overflow-hidden">
+    <!-- 사이드바 -->
+    <aside class="w-80 bg-white border-r border-slate-200 flex flex-col p-4 overflow-y-auto">
+        <h1 class="text-xl font-bold mb-6 text-blue-600 flex items-center gap-2">
+            <span>🍎 교사용 플래너</span>
+        </h1>
+
+        <section class="mb-8">
+            <div class="flex justify-between items-center mb-4">
+                <h2 class="font-semibold text-slate-700">주간 고정 시간표</h2>
+                <button onclick="openTimetableModal()" class="text-xs bg-slate-100 hover:bg-slate-200 px-2 py-1 rounded">편집</button>
+            </div>
+            <div id="side-timetable" class="space-y-2 text-sm text-slate-500"></div>
+        </section>
+
+        <section class="flex-1">
+            <h2 class="font-semibold text-slate-700 mb-4 flex justify-between items-center">
+                <span>진행 중인 업무</span>
+                <span id="task-count" class="text-xs bg-blue-100 text-blue-600 px-2 py-0.5 rounded-full">0</span>
+            </h2>
+            <div id="ongoing-tasks" class="space-y-3"></div>
+        </section>
+    </aside>
+
+    <!-- 메인 컨텐츠 -->
+    <main class="flex-1 flex flex-col overflow-hidden">
+        <header class="h-16 bg-white border-b border-slate-200 flex items-center justify-between px-6 shrink-0">
+            <div class="flex items-center gap-4">
+                <button onclick="changePeriod(-1)" class="p-2 hover:bg-slate-100 rounded-full">◀</button>
+                <h2 id="current-period-text" class="text-lg font-bold min-w-[180px] text-center">2023년 10월</h2>
+                <button onclick="changePeriod(1)" class="p-2 hover:bg-slate-100 rounded-full">▶</button>
+                <button onclick="setToday()" class="px-3 py-1 border border-slate-300 rounded hover:bg-slate-50 text-sm">오늘</button>
+            </div>
+
+            <div class="flex items-center gap-2 bg-slate-100 p-1 rounded-lg">
+                <button onclick="switchView('month')" id="btn-view-month" class="px-4 py-1.5 rounded-md text-sm font-medium transition-all bg-white shadow-sm">월별</button>
+                <button onclick="switchView('week')" id="btn-view-week" class="px-4 py-1.5 rounded-md text-sm font-medium transition-all">주별</button>
+            </div>
+
+            <button onclick="openEventModal()" class="bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-lg text-sm font-bold shadow-md transition-all">
+                + 새 일정 추가
+            </button>
+        </header>
+
+        <div id="calendar-container" class="flex-1 overflow-auto bg-white p-4">
+            <div id="view-content"></div>
+        </div>
+    </main>
+</div>
+
+<!-- 일정 추가/수정 모달 -->
+<div id="event-modal" class="modal">
+    <div class="bg-white rounded-xl shadow-2xl w-full max-w-md p-6" onmousedown="event.stopPropagation()">
+        <h3 id="modal-title" class="text-lg font-bold mb-4">일정 관리</h3>
+        <input type="hidden" id="edit-event-id">
+        <div class="space-y-4">
+            <div>
+                <label class="block text-sm font-medium text-slate-700 mb-1">제목</label>
+                <input type="text" id="event-title" class="w-full border border-slate-300 rounded-md px-3 py-2 focus:ring-2 focus:ring-blue-500 outline-none">
+            </div>
+            <div class="grid grid-cols-2 gap-4">
+                <div>
+                    <label class="block text-sm font-medium text-slate-700 mb-1">시작일</label>
+                    <input type="date" id="event-start" class="w-full border border-slate-300 rounded-md px-3 py-2">
+                </div>
+                <div>
+                    <label class="block text-sm font-medium text-slate-700 mb-1">종료일</label>
+                    <input type="date" id="event-end" class="w-full border border-slate-300 rounded-md px-3 py-2">
+                </div>
+            </div>
+            <div class="grid grid-cols-2 gap-4">
+                <div>
+                    <label class="block text-sm font-medium text-slate-700 mb-1">분류</label>
+                    <select id="event-type" class="w-full border border-slate-300 rounded-md px-3 py-2">
+                        <option value="class">수업</option>
+                        <option value="work">업무</option>
+                        <option value="holiday">휴일/행사</option>
+                    </select>
+                </div>
+                <div>
+                    <label class="block text-sm font-medium text-slate-700 mb-1">우선순위</label>
+                    <select id="event-priority" class="w-full border border-slate-300 rounded-md px-3 py-2">
+                        <option value="3">🔥 높음</option>
+                        <option value="2" selected>⚡ 보통</option>
+                        <option value="1">🌱 낮음</option>
+                    </select>
+                </div>
+            </div>
+            <div class="flex justify-between items-center mt-6">
+                <button id="delete-btn" onclick="deleteEvent()" class="px-4 py-2 text-red-500 hover:bg-red-50 rounded-md hidden text-sm font-semibold">삭제</button>
+                <div class="flex gap-2 ml-auto">
+                    <button onclick="closeModal('event-modal')" class="px-4 py-2 text-slate-600 hover:bg-slate-100 rounded-md text-sm">취소</button>
+                    <button onclick="saveEvent()" class="px-4 py-2 bg-blue-600 text-white rounded-md hover:bg-blue-700 text-sm font-bold">저장하기</button>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<!-- 주간 고정 일과 편집 모달 -->
+<div id="timetable-modal" class="modal">
+    <div class="bg-white rounded-xl shadow-2xl w-full max-w-lg p-6">
+        <h3 class="text-lg font-bold mb-4">매주 고정 일과 설정</h3>
+        <div id="timetable-inputs" class="space-y-3 max-h-96 overflow-y-auto pr-2"></div>
+        <div class="mt-4">
+            <button onclick="addTimetableRow()" class="text-sm text-blue-600 font-bold">+ 항목 추가</button>
+        </div>
+        <div class="flex justify-end gap-2 mt-6">
+            <button onclick="closeModal('timetable-modal')" class="px-4 py-2 text-slate-600 hover:bg-slate-100 rounded-md text-sm">취소</button>
+            <button onclick="saveTimetable()" class="px-4 py-2 bg-blue-600 text-white rounded-md hover:bg-blue-700 text-sm font-bold">설정 저장</button>
+        </div>
+    </div>
+</div>
+
+<script>
+    let currentDate = new Date();
+    let currentView = 'month';
+    let events = JSON.parse(localStorage.getItem('teacher_events')) || [];
+    let timetable = JSON.parse(localStorage.getItem('teacher_timetable')) || [];
+    let draggedEventId = null;
+
+    const dayNames = ['일', '월', '화', '수', '목', '금', '토'];
+
+    window.onload = () => {
+        render();
+        updateOngoingTasks();
+        renderSideTimetable();
+    };
+
+    function saveToStorage() {
+        localStorage.setItem('teacher_events', JSON.stringify(events));
+        localStorage.setItem('teacher_timetable', JSON.stringify(timetable));
+    }
+
+    function switchView(view) {
+        currentView = view;
+        document.getElementById('btn-view-month').className = `px-4 py-1.5 rounded-md text-sm font-medium transition-all ${view === 'month' ? 'bg-white shadow-sm' : ''}`;
+        document.getElementById('btn-view-week').className = `px-4 py-1.5 rounded-md text-sm font-medium transition-all ${view === 'week' ? 'bg-white shadow-sm' : ''}`;
+        render();
+    }
+
+    function changePeriod(delta) {
+        if (currentView === 'month') {
+            currentDate.setMonth(currentDate.getMonth() + delta);
+        } else {
+            currentDate.setDate(currentDate.getDate() + (delta * 7));
+        }
+        render();
+    }
+
+    function setToday() {
+        currentDate = new Date();
+        render();
+    }
+
+    function render() {
+        const content = document.getElementById('view-content');
+        const periodText = document.getElementById('current-period-text');
+        content.innerHTML = '';
+
+        if (currentView === 'month') {
+            renderMonthView(content, periodText);
+        } else {
+            renderWeekView(content, periodText);
+        }
+    }
+
+    function renderMonthView(container, textEl) {
+        textEl.innerText = `${currentDate.getFullYear()}년 ${currentDate.getMonth() + 1}월`;
+        
+        const header = document.createElement('div');
+        header.className = "grid grid-cols-7 mb-2 text-center text-xs font-bold text-slate-500";
+        dayNames.forEach((name, i) => {
+            header.innerHTML += `<div class="${i===0?'text-red-500':i===6?'text-blue-500':''}">${name}</div>`;
+        });
+        container.appendChild(header);
+
+        const grid = document.createElement('div');
+        grid.className = "calendar-grid border border-slate-200";
+        
+        const firstDay = new Date(currentDate.getFullYear(), currentDate.getMonth(), 1).getDay();
+        const daysInMonth = new Date(currentDate.getFullYear(), currentDate.getMonth() + 1, 0).getDate();
+        const prevMonthLastDay = new Date(currentDate.getFullYear(), currentDate.getMonth(), 0).getDate();
+
+        for (let i = firstDay - 1; i >= 0; i--) {
+            grid.appendChild(createDayDiv(prevMonthLastDay - i, true));
+        }
+
+        for (let i = 1; i <= daysInMonth; i++) {
+            const dateStr = formatDate(currentDate.getFullYear(), currentDate.getMonth() + 1, i);
+            const dayDiv = createDayDiv(i, false, dateStr);
+            if (new Date().toDateString() === new Date(currentDate.getFullYear(), currentDate.getMonth(), i).toDateString()) {
+                dayDiv.classList.add('today');
+            }
+            renderEventsInDay(dayDiv.querySelector('.event-container'), dateStr);
+            grid.appendChild(dayDiv);
+        }
+        container.appendChild(grid);
+    }
+
+    function renderWeekView(container, textEl) {
+        const startOfWeek = new Date(currentDate);
+        startOfWeek.setDate(currentDate.getDate() - currentDate.getDay());
+        const endOfWeek = new Date(startOfWeek);
+        endOfWeek.setDate(startOfWeek.getDate() + 6);
+
+        textEl.innerText = `${startOfWeek.getMonth() + 1}월 ${startOfWeek.getDate()}일 - ${endOfWeek.getMonth() + 1}월 ${endOfWeek.getDate()}일`;
+
+        const wrapper = document.createElement('div');
+        wrapper.className = "overflow-x-auto border border-slate-200 rounded-lg";
+        
+        const grid = document.createElement('div');
+        grid.className = "week-horizontal-grid";
+        
+        grid.innerHTML += `<div class="week-header-cell text-xs text-slate-400">구분</div>`;
+        for (let i = 0; i < 7; i++) {
+            const day = new Date(startOfWeek);
+            day.setDate(startOfWeek.getDate() + i);
+            grid.innerHTML += `
+                <div class="week-header-cell ${i===0?'text-red-500':i===6?'text-blue-500':''}">
+                    <div class="text-xs">${dayNames[i]}</div>
+                    <div class="text-lg font-bold">${day.getDate()}</div>
+                </div>`;
+        }
+
+        grid.innerHTML += `<div class="p-3 border-r bg-slate-50 text-xs font-bold text-slate-500 flex items-center justify-center">일정 목록</div>`;
+        for (let i = 0; i < 7; i++) {
+            const day = new Date(startOfWeek);
+            day.setDate(startOfWeek.getDate() + i);
+            const dateStr = formatDate(day.getFullYear(), day.getMonth() + 1, day.getDate());
+            
+            const cell = document.createElement('div');
+            cell.className = "week-day-cell transition-all";
+            cell.setAttribute('data-date', dateStr);
+            setupDropZone(cell);
+            renderEventsInDay(cell, dateStr);
+            grid.appendChild(cell);
+        }
+
+        wrapper.appendChild(grid);
+        container.appendChild(wrapper);
+    }
+
+    function createDayDiv(num, isInactive, dateStr) {
+        const div = document.createElement('div');
+        div.className = `calendar-day border-t border-l ${isInactive ? 'bg-slate-50 text-slate-300' : ''}`;
+        if (!isInactive) {
+            div.setAttribute('data-date', dateStr);
+            setupDropZone(div);
+        }
+        div.innerHTML = `<span class="text-xs font-bold">${num}</span><div class="event-container mt-1 pointer-events-none"></div>`;
+        return div;
+    }
+
+    function setupDropZone(el) {
+        el.addEventListener('dragover', (e) => {
+            e.preventDefault();
+            el.classList.add('drag-over');
+        });
+        el.addEventListener('dragleave', () => {
+            el.classList.remove('drag-over');
+        });
+        el.addEventListener('drop', (e) => {
+            e.preventDefault();
+            el.classList.remove('drag-over');
+            const dateStr = el.getAttribute('data-date');
+            if (draggedEventId && dateStr) {
+                moveEvent(draggedEventId, dateStr);
+            }
+        });
+    }
+
+    function moveEvent(id, newDate) {
+        const idx = events.findIndex(e => e.id == id);
+        if (idx > -1) {
+            const event = events[idx];
+            const start = new Date(event.start);
+            const end = new Date(event.end || event.start);
+            const diff = end.getTime() - start.getTime();
+            
+            const newStart = new Date(newDate);
+            const newEnd = new Date(newStart.getTime() + diff);
+            
+            event.start = formatDate(newStart.getFullYear(), newStart.getMonth() + 1, newStart.getDate());
+            event.end = formatDate(newEnd.getFullYear(), newEnd.getMonth() + 1, newEnd.getDate());
+            
+            saveAndRefresh();
+        }
+        draggedEventId = null;
+    }
+
+    function renderEventsInDay(container, dateStr) {
+        const dayOfWeek = new Date(dateStr).getDay();
+        
+        // 1. 고정 일과
+        timetable.filter(t => t.day == dayOfWeek).sort((a,b) => a.time.localeCompare(b.time)).forEach(t => {
+            const el = document.createElement('div');
+            el.className = `event-item border-dashed border-2 bg-slate-50 text-slate-400 cursor-default mb-1`;
+            el.innerHTML = `<span class="text-[10px]">🕒 ${t.time}</span> <span class="truncate">${t.title}</span>`;
+            container.appendChild(el);
+        });
+
+        // 2. 일반 일정 (우선순위 역순 정렬: 높은 게 위로)
+        events.filter(e => dateStr >= e.start && dateStr <= (e.end || e.start))
+              .sort((a,b) => {
+                  // 완료된 건 맨 뒤로
+                  if(a.completed !== b.completed) return a.completed ? 1 : -1;
+                  // 우선순위 정렬 (높음:3, 보통:2, 낮음:1)
+                  return (parseInt(b.priority) || 2) - (parseInt(a.priority) || 2);
+              })
+              .forEach(e => {
+            const el = document.createElement('div');
+            const pClass = e.priority == 3 ? 'priority-high' : e.priority == 1 ? 'priority-low' : 'priority-medium';
+            el.className = `event-item event-${e.type} ${pClass} ${e.completed ? 'event-completed' : ''} pointer-events-auto`;
+            el.draggable = true;
+            
+            // 체크박스 생성
+            const checkbox = document.createElement('div');
+            checkbox.className = `custom-checkbox ${e.completed ? 'checked' : ''}`;
+            checkbox.onclick = (event) => {
+                event.stopPropagation();
+                toggleComplete(e.id);
+            };
+
+            const text = document.createElement('span');
+            text.className = "truncate flex-1";
+            text.innerText = (e.type === 'holiday' ? '🚩 ' : '') + e.title;
+
+            el.appendChild(checkbox);
+            el.appendChild(text);
+            
+            el.onclick = () => openEditModal(e);
+
+            el.ondragstart = (event) => {
+                draggedEventId = e.id;
+                el.classList.add('dragging');
+                event.dataTransfer.setData('text/plain', e.id);
+                setTimeout(() => el.style.display = 'none', 0);
+            };
+
+            el.ondragend = () => {
+                el.classList.remove('dragging');
+                el.style.display = 'flex';
+                draggedEventId = null;
+            };
+
+            container.appendChild(el);
+        });
+    }
+
+    function openEventModal() {
+        document.getElementById('modal-title').innerText = "새 일정 추가";
+        document.getElementById('edit-event-id').value = "";
+        document.getElementById('event-title').value = "";
+        document.getElementById('event-start').value = formatDate(currentDate.getFullYear(), currentDate.getMonth() + 1, currentDate.getDate());
+        document.getElementById('event-end').value = "";
+        document.getElementById('event-type').value = "class";
+        document.getElementById('event-priority').value = "2";
+        document.getElementById('delete-btn').classList.add('hidden');
+        document.getElementById('event-modal').classList.add('active');
+    }
+
+    function openEditModal(event) {
+        document.getElementById('modal-title').innerText = "일정 수정";
+        document.getElementById('edit-event-id').value = event.id;
+        document.getElementById('event-title').value = event.title;
+        document.getElementById('event-start').value = event.start;
+        document.getElementById('event-end').value = event.end;
+        document.getElementById('event-type').value = event.type;
+        document.getElementById('event-priority').value = event.priority || "2";
+        document.getElementById('delete-btn').classList.remove('hidden');
+        document.getElementById('event-modal').classList.add('active');
+    }
+
+    function closeModal(id) {
+        document.getElementById(id).classList.remove('active');
+    }
+
+    function saveEvent() {
+        const id = document.getElementById('edit-event-id').value;
+        const title = document.getElementById('event-title').value;
+        const start = document.getElementById('event-start').value;
+        const end = document.getElementById('event-end').value || start;
+        const type = document.getElementById('event-type').value;
+        const priority = document.getElementById('event-priority').value;
+
+        if (!title || !start) return;
+
+        if (id) {
+            const idx = events.findIndex(e => e.id == id);
+            events[idx] = { ...events[idx], title, start, end, type, priority };
+        } else {
+            events.push({ id: Date.now(), title, start, end, type, priority, completed: false });
+        }
+
+        saveAndRefresh();
+        closeModal('event-modal');
+    }
+
+    function deleteEvent() {
+        const id = document.getElementById('edit-event-id').value;
+        if (id) {
+            events = events.filter(e => e.id != id);
+            saveAndRefresh();
+            closeModal('event-modal');
+        }
+    }
+
+    function toggleComplete(id) {
+        const idx = events.findIndex(e => e.id == id);
+        if (idx > -1) {
+            events[idx].completed = !events[idx].completed;
+            saveAndRefresh();
+        }
+    }
+
+    function saveAndRefresh() {
+        saveToStorage();
+        render();
+        updateOngoingTasks();
+        renderSideTimetable();
+    }
+
+    function renderSideTimetable() {
+        const container = document.getElementById('side-timetable');
+        container.innerHTML = '';
+        if (timetable.length === 0) {
+            container.innerHTML = '<p class="text-slate-400 italic">설정된 고정 일과가 없습니다.</p>';
+            return;
+        }
+        timetable.sort((a,b) => a.day - b.day || a.time.localeCompare(b.time)).forEach(t => {
+            const div = document.createElement('div');
+            div.className = "flex justify-between items-center bg-slate-50 p-2 rounded border border-slate-100";
+            div.innerHTML = `<span class="font-bold text-blue-600 w-8">${dayNames[t.day]}</span> <span class="text-[10px] text-slate-400 w-12 text-center">${t.time}</span> <span class="flex-1 ml-2 truncate font-medium text-slate-700">${t.title}</span>`;
+            container.appendChild(div);
+        });
+    }
+
+    function updateOngoingTasks() {
+        const container = document.getElementById('ongoing-tasks');
+        container.innerHTML = '';
+        const todayStr = formatDate(new Date().getFullYear(), new Date().getMonth()+1, new Date().getDate());
+        
+        // 미완료 일정 중 오늘 해당되는 것들 추출하여 우선순위 정렬
+        const ongoing = events
+            .filter(e => !e.completed && (e.start <= todayStr && (e.end || e.start) >= todayStr))
+            .sort((a,b) => (parseInt(b.priority) || 2) - (parseInt(a.priority) || 2));
+
+        document.getElementById('task-count').innerText = ongoing.length;
+
+        if (ongoing.length === 0) {
+            container.innerHTML = '<p class="text-xs text-slate-400 text-center py-4">오늘 처리할 업무가 없습니다.</p>';
+            return;
+        }
+
+        ongoing.forEach(e => {
+            const priorityLabel = e.priority == 3 ? '높음' : e.priority == 1 ? '낮음' : '보통';
+            const priorityColor = e.priority == 3 ? 'text-red-500 bg-red-50' : e.priority == 1 ? 'text-slate-500 bg-slate-50' : 'text-blue-500 bg-blue-50';
+            
+            const div = document.createElement('div');
+            div.className = "group relative p-3 bg-white border border-slate-200 rounded-lg shadow-sm hover:border-blue-300 transition-all cursor-pointer";
+            div.innerHTML = `
+                <div class="flex items-start gap-3">
+                    <div onclick="event.stopPropagation(); toggleComplete(${e.id})" class="mt-0.5 w-5 h-5 border-2 border-slate-300 rounded flex items-center justify-center hover:border-blue-500 transition-colors"></div>
+                    <div class="flex-1 min-w-0">
+                        <div class="flex items-center gap-2 mb-1">
+                            <span class="text-[10px] px-1.5 py-0.5 rounded-full font-bold ${priorityColor}">${priorityLabel}</span>
+                            <span class="text-[10px] text-slate-400">${e.type === 'class' ? '수업' : e.type === 'work' ? '업무' : '휴일'}</span>
+                        </div>
+                        <p class="text-sm font-bold text-slate-700 truncate">${e.title}</p>
+                    </div>
+                </div>
+            `;
+            div.onclick = () => openEditModal(e);
+            container.appendChild(div);
+        });
+    }
+
+    function openTimetableModal() {
+        const container = document.getElementById('timetable-inputs');
+        container.innerHTML = '';
+        timetable.forEach(t => addTimetableRow(t));
+        if(timetable.length === 0) addTimetableRow();
+        document.getElementById('timetable-modal').classList.add('active');
+    }
+
+    function addTimetableRow(data = {day: 1, time: '09:00', title: ''}) {
+        const row = document.createElement('div');
+        row.className = "flex gap-2 items-center timetable-row mb-2 bg-slate-50 p-2 rounded";
+        row.innerHTML = `
+            <select class="t-day border p-1 rounded text-sm w-20">
+                ${dayNames.map((n, i) => `<option value="${i}" ${data.day==i?'selected':''}>${n}요일</option>`).join('')}
+            </select>
+            <input type="time" class="t-time border p-1 rounded text-sm" value="${data.time}">
+            <input type="text" class="t-title border p-1 rounded text-sm flex-1" value="${data.title}" placeholder="과목명/일과">
+            <button onclick="this.parentElement.remove()" class="text-red-400 hover:text-red-600 px-2 font-bold">×</button>
+        `;
+        document.getElementById('timetable-inputs').appendChild(row);
+    }
+
+    function saveTimetable() {
+        const rows = document.querySelectorAll('.timetable-row');
+        timetable = Array.from(rows).map(row => ({
+            day: row.querySelector('.t-day').value,
+            time: row.querySelector('.t-time').value,
+            title: row.querySelector('.t-title').value,
+            type: 'class'
+        })).filter(t => t.title);
+        saveAndRefresh();
+        closeModal('timetable-modal');
+    }
+
+    function formatDate(y, m, d) {
+        return `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+    }
+</script>
+
+</body>
+</html>
